@@ -48,8 +48,27 @@
   #define LGMP_LOCK_INIT(lock) \
     (lock) = 0;
 
-  #define LGMP_LOCK(lock) \
-    while (InterlockedCompareExchange((volatile LONG *)&(lock), 1, 0) != 0) {}
+  /* The queue locks live in shared memory which the guest may map as
+   * write-combined, where a locked instruction can take a bus lock that stalls
+   * every core of the physical machine. Only attempt the exchange once the lock
+   * has been seen free, and stop burning the vCPU if the owner does not release
+   * it promptly, it may be a client that has been preempted or killed. */
+  static inline void _LGMP_LOCK(volatile LONG * lock)
+  {
+    unsigned int spins = 0;
+    while (*lock != 0 || InterlockedCompareExchange(lock, 1, 0) != 0)
+    {
+      if (spins < 4096)
+      {
+        YieldProcessor();
+        if ((++spins & 0xFF) == 0)
+          SwitchToThread();
+      }
+      else
+        Sleep(1);
+    }
+  }
+  #define LGMP_LOCK(lock) _LGMP_LOCK((volatile LONG *)&(lock))
 
   #define LGMP_TRY_LOCK(lock) \
     (InterlockedCompareExchange((volatile LONG *)&(lock), 1, 0) == 0)
